@@ -1,0 +1,20 @@
+flask==3.1.0
+flask-socketio==5.4.1
+python-socketio==5.12.0
+python-engineio==4.11.0
+torch==2.9.1
+torchvision==0.24.1
+opencv-python==4.10.0.84
+numpy==2.2.1
+loguru==0.7.3
+python-dotenv==1.0.1
+Pillow==11.0.0
+
+# YOLOX dependencies
+pycocotools==2.0.8
+tqdm==4.67.1
+tabulate==0.9.0
+
+# For SageMaker (Phase 3) - Uncomment when needed
+# boto3>=1.42.0
+# sagemaker>=3.3.0

@@ -1,0 +1,334 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'YOLOX Browser Camera Inference - EC2 Deployment'
+
+Parameters:
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: EC2 Key Pair for SSH access
+    ConstraintDescription: Must be the name of an existing EC2 KeyPair
+
+  InstanceType:
+    Type: String
+    Default: t3.large
+    AllowedValues:
+      - t3.medium
+      - t3.large
+      - t3.xlarge
+      - c5.large
+      - c5.xlarge
+      - c5.2xlarge
+    Description: EC2 instance type (CPU推論)
+
+  SSHLocation:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: IP address range for SSH access (推奨：自分のIPのみ)
+    AllowedPattern: (\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})/(\d{1,2})
+    ConstraintDescription: Must be a valid IP CIDR range (x.x.x.x/x)
+
+  GitRepositoryUrl:
+    Type: String
+    Description: Git repository URL (HTTPS)
+    Default: https://github.com/your-username/browser-camera-inference.git
+
+  ModelType:
+    Type: String
+    Default: yolox-s
+    AllowedValues:
+      - yolox-nano
+      - yolox-s
+      - yolox-m
+    Description: YOLOX model type (nano=fastest, s=balanced, m=accurate)
+
+Mappings:
+  RegionMap:
+    us-east-1:
+      AMI: ami-0c7217cdde317cfec  # Ubuntu 22.04 LTS
+    us-west-2:
+      AMI: ami-0efcece6bed30fd98
+    ap-northeast-1:
+      AMI: ami-0d52744d6551d851e
+    eu-west-1:
+      AMI: ami-0905a3c97561e0b69
+
+Resources:
+  # VPC
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-VPC
+
+  # Internet Gateway
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-IGW
+
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref VPC
+      InternetGatewayId: !Ref InternetGateway
+
+  # Public Subnet
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-PublicSubnet
+
+  # Route Table
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-PublicRT
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: AttachGateway
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  # Security Group
+  InstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for YOLOX inference server
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref SSHLocation
+          Description: SSH access
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: HTTP access
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTPS access
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+          Description: Allow all outbound traffic
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-SG
+
+  # IAM Role for EC2
+  EC2Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-EC2Role
+
+  EC2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref EC2Role
+
+  # EC2 Instance
+  EC2Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyName
+      IamInstanceProfile: !Ref EC2InstanceProfile
+      ImageId: !FindInMap [RegionMap, !Ref 'AWS::Region', AMI]
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds:
+        - !Ref InstanceSecurityGroup
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeSize: 30
+            VolumeType: gp3
+            DeleteOnTermination: true
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -e
+
+          # ログ設定
+          exec > >(tee /var/log/user-data.log)
+          exec 2>&1
+
+          echo "=== Starting YOLOX Inference Server Setup ==="
+
+          # システムアップデート
+          apt-get update
+          apt-get upgrade -y
+
+          # 必要なパッケージインストール
+          apt-get install -y \
+            python3-pip \
+            python3-venv \
+            git \
+            nginx \
+            wget \
+            build-essential
+
+          # プロジェクトディレクトリ作成
+          cd /home/ubuntu
+
+          # Gitリポジトリクローン（公開リポジトリの場合）
+          if [ ! -z "${GitRepositoryUrl}" ]; then
+            sudo -u ubuntu git clone ${GitRepositoryUrl} browser-camera-inference || true
+          else
+            # リポジトリURLが指定されていない場合、手動デプロイが必要
+            echo "No Git repository URL provided. Manual deployment required."
+            exit 0
+          fi
+
+          cd browser-camera-inference
+
+          # Python仮想環境セットアップ
+          sudo -u ubuntu python3 -m venv venv
+          sudo -u ubuntu bash -c "source venv/bin/activate && pip install --upgrade pip"
+          sudo -u ubuntu bash -c "source venv/bin/activate && pip install -r requirements.txt"
+
+          # YOLOXモデルダウンロード
+          cd models
+          sudo -u ubuntu bash download_model.sh
+          cd ..
+
+          # 環境変数設定
+          cat > .env << EOF
+          PORT=5000
+          DEBUG=False
+          SECRET_KEY=$(python3 -c "import secrets; print(secrets.token_hex(16))")
+          MODEL_PATH=models/${ModelType}.pth
+          MODEL_TYPE=${ModelType}
+          DEVICE=cpu
+          CONFIDENCE_THRESHOLD=0.5
+          NMS_THRESHOLD=0.45
+          USE_SAGEMAKER=False
+          EOF
+          chown ubuntu:ubuntu .env
+
+          # systemdサービス作成
+          cat > /etc/systemd/system/yolox-inference.service << 'SERVICEEOF'
+          [Unit]
+          Description=YOLOX Browser Camera Inference Server
+          After=network.target
+
+          [Service]
+          Type=simple
+          User=ubuntu
+          WorkingDirectory=/home/ubuntu/browser-camera-inference
+          Environment="PATH=/home/ubuntu/browser-camera-inference/venv/bin"
+          ExecStart=/home/ubuntu/browser-camera-inference/venv/bin/python backend/app.py
+          Restart=always
+          RestartSec=10
+
+          [Install]
+          WantedBy=multi-user.target
+          SERVICEEOF
+
+          # Nginx設定
+          cat > /etc/nginx/sites-available/yolox-inference << 'NGINXEOF'
+          upstream websocket_backend {
+              server 127.0.0.1:5000;
+          }
+
+          server {
+              listen 80;
+              server_name _;
+
+              location / {
+                  proxy_pass http://websocket_backend;
+                  proxy_http_version 1.1;
+                  proxy_set_header Upgrade $http_upgrade;
+                  proxy_set_header Connection "upgrade";
+                  proxy_set_header Host $host;
+                  proxy_set_header X-Real-IP $remote_addr;
+                  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+                  proxy_read_timeout 86400;
+              }
+          }
+          NGINXEOF
+
+          ln -sf /etc/nginx/sites-available/yolox-inference /etc/nginx/sites-enabled/
+          rm -f /etc/nginx/sites-enabled/default
+
+          # Nginx設定テストと起動
+          nginx -t
+          systemctl restart nginx
+          systemctl enable nginx
+
+          # サービス起動
+          systemctl daemon-reload
+          systemctl enable yolox-inference
+          systemctl start yolox-inference
+
+          echo "=== Setup Complete ==="
+          echo "Server URL: http://$(curl -s http://169.254.169.254/latest/meta-data/public-ipv4)"
+
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-Instance
+
+  # Elastic IP
+  ElasticIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref EC2Instance
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-EIP
+
+Outputs:
+  PublicIP:
+    Description: Public IP address of the EC2 instance
+    Value: !Ref ElasticIP
+
+  ServerURL:
+    Description: URL to access the inference server
+    Value: !Sub http://${ElasticIP}
+
+  InstanceId:
+    Description: EC2 Instance ID
+    Value: !Ref EC2Instance
+
+  SSHCommand:
+    Description: SSH command to connect to the instance
+    Value: !Sub ssh -i ${KeyName}.pem ubuntu@${ElasticIP}

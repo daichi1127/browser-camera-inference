@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>YOLOX リアルタイム物体検出</title>
+    <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>YOLOX リアルタイム物体検出</h1>
+            <p class="subtitle">ブラウザカメラからリアルタイムで物体を検出します</p>
+        </header>
+
+        <div class="controls">
+            <div class="control-group">
+                <button id="startBtn" class="btn btn-primary">カメラ開始</button>
+                <button id="stopBtn" class="btn btn-danger" disabled>停止</button>
+            </div>
+
+            <div class="control-group">
+                <label for="cameraSelect">カメラ:</label>
+                <select id="cameraSelect" class="select">
+                    <option value="">選択してください...</option>
+                </select>
+            </div>
+
+            <div class="control-group">
+                <label for="fpsSlider">
+                    FPS制限: <span id="fpsValue">10</span> fps
+                </label>
+                <input type="range" id="fpsSlider" min="1" max="30" value="10" class="slider">
+            </div>
+
+            <div class="control-group">
+                <label for="confidenceSlider">
+                    信頼度閾値: <span id="confidenceValue">0.5</span>
+                </label>
+                <input type="range" id="confidenceSlider" min="0.1" max="1.0" step="0.05" value="0.5" class="slider">
+            </div>
+        </div>
+
+        <div class="video-container">
+            <video id="videoElement" autoplay playsinline></video>
+            <canvas id="overlayCanvas"></canvas>
+        </div>
+
+        <div class="stats">
+            <div class="stat-item">
+                <span class="stat-label">検出オブジェクト:</span>
+                <span id="detectionCount" class="stat-value">0</span>
+            </div>
+            <div class="stat-item">
+                <span class="stat-label">推論時間:</span>
+                <span id="inferenceTime" class="stat-value">-</span>
+            </div>
+            <div class="stat-item">
+                <span class="stat-label">FPS:</span>
+                <span id="actualFps" class="stat-value">-</span>
+            </div>
+            <div class="stat-item">
+                <span class="stat-label">接続状態:</span>
+                <span id="connectionStatus" class="stat-value status-disconnected">未接続</span>
+            </div>
+        </div>
+
+        <div class="detection-list">
+            <h3>検出されたオブジェクト</h3>
+            <div id="detectionItems" class="detection-items">
+                <p class="no-detections">検出なし</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Socket.IO Client -->
+    <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+
+    <!-- Application Scripts -->
+    <script src="/js/camera.js"></script>
+    <script src="/js/websocket.js"></script>
+    <script src="/js/renderer.js"></script>
+</body>
+</html>
